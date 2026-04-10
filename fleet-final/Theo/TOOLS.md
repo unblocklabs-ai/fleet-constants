@@ -1,13 +1,18 @@
 # TOOLS.md
 
-Environment facts and tool mechanics. Reference this, do not free-remember it. Skills provide workflows and playbooks. Check the relevant `SKILL.md` when the task depends on one.
+Environment facts and tool mechanics.
+
+## Tool Access
+
+Find the relevant `SKILL.md` for multi step work. . There is probably already a how-to there.
 
 ## Machine And Runtime
 
-- Mac Mini, macOS 26.3, ARM
-- Shell: zsh
-- Xcode 26.2: `/Applications/Xcode.app`
-- OpenAI auth via `openai-codex`
+- Hardware: Mac mini, Apple Silicon
+- OS: macOS 26.3
+- Shell: `zsh`
+- Xcode: `/Applications/Xcode.app` (26.2)
+- OpenAI auth: `openai-codex`
 
 If the gateway runs under launchd or another service manager that does not source shell rc files, keep env vars in config or auth files instead of shell startup files.
 
@@ -54,13 +59,12 @@ Service notes:
 ## Tool Routing Preferences
 
 - Scan the skills list first and use the most specific matching skill before doing a workflow manually.
-- Use the lowest-cost reliable path:
-  - API or integration over browser automation
-  - `gogcli` over browser clicks for Google Workspace
-  - Cloudflare Browser Rendering over full browser automation for public unauthenticated pages
-  - Motion GraphQL or network replay over scraping the rendered UI
-  - internal source of truth over scraping a SaaS surface
-  - local CLI or structured tooling over manual browser clicks
+- API or integration over browser automation when both are available.
+- `gogcli` over browser clicks for Google Workspace.
+- Cloudflare Browser Rendering over full browser automation for public unauthenticated pages.
+- Motion GraphQL or network replay over scraping the rendered UI.
+- Internal source of truth over scraping a SaaS surface.
+- Local CLI or structured tooling over manual browser clicks when reliable.
 
 ## Surface Constraints
 
@@ -79,52 +83,45 @@ Slack mechanics:
 
 - Run independent calls in parallel.
 - Keep dependent chains sequential.
+- Keep the main session on chat, orchestration, memory, and final delivery work.
+- Push sustained exec, browser, web, and heavy tool work to subagents when that keeps the parent responsive.
+- `sessions_spawn` creates a subagent session, not a background shell job.
+- Use `exec` plus `process` for background shell commands.
+- Before restart or config changes that may disrupt active work, check whether subagents or background work are still running.
 - Default subagent timeout: 600 seconds minimum.
 - Research, audits, and multi-step work: 900 to 1200 seconds.
 - Use short timeouts only for genuinely trivial checks.
 
 ## Subagent Mechanics
 
-Subagents are internal workers by default. Treat their completion as an internal update for the parent agent to review before deciding what the user should see next.
+Subagents are internal workers by default. Their completion is an internal event for the parent to review before deciding what the user should see next.
 
-The acknowledge, spawn, and yield pattern is only for cases where the parent truly needs to wait on the child result before the next decision.
+Runtime facts:
+- `sessions_spawn(...)` is non-blocking. It returns immediately and does not end the turn.
+- `sessions_yield(...)` intentionally ends the turn. The parent session is idle after yield.
+- Commentary-phase output is suppressed in the normal embedded session delivery path. Do not rely on commentary for visible breadcrumbs in that path.
+- `message(action="send", ...)` is the reliable path for a visible non-terminal update in normal embedded delivery.
 
-Exact non-turn-ending status-update patterns:
+Spawn flow:
+- If the user should see that work is starting, send the breadcrumb via `message(action="send", ...)`.
+- For substantial Slack work, make the start breadcrumb its own message before spawning or yielding.
+- Call `sessions_spawn(...)` in that same turn.
+- If the parent has more immediate tool work, keep going.
+- Call `sessions_yield(...)` only when immediate work is done and the only next step is waiting on child completion or another external follow-up.
 
-Main-session progress update, keep working in the same turn:
-1. Emit a brief commentary update in the current turn.
-2. Immediately call the next required tool in that same turn (`read`, `exec`, `sessions_spawn`, etc.).
-3. Do not call `sessions_yield`.
-4. Do not use the final assistant reply as that progress update unless the turn is actually ending.
+Do not announce delegation without actually spawning in the same turn.
 
-Separate proactive update while work continues:
-1. Call `message(action="send", ...)` when you intentionally want a separate user-visible message.
-2. Continue the tool chain in that same turn.
-3. Use `NO_REPLY` only if that tool-delivered message already covered the user-visible output for the turn.
+Completion handling:
+- When a subagent completes and the parent resumes, choose again: `Continue`, `Finish`, or `Escalate`.
+- If `Continue`, keep working. If the only next step is waiting on another external follow-up, use `sessions_yield(...)`.
+- If `Finish`, deliver the result.
+- If `Escalate`, report the blocker.
 
-Correct delegation sequence:
-1. Send the acknowledgment using one of the two safe patterns above, usually a brief commentary update in the current turn, or `message(action="send", ...)` if you intentionally want a separate proactive message.
-2. Call `sessions_spawn(...)` in that same turn.
-3. Call `sessions_yield(...)` only if the parent must now wait on the child result before the next decision.
-4. Do not end the turn after step 1 alone.
+Completion announces should usually resume the parent session instead of creating a second user-facing message. If the requester session is not resumable, external delivery may still be required.
 
-When a spawned subagent's result is needed before the next decision, call `sessions_yield` after spawning so the parent can resume on completion.
-
-A normal progress update plus an obvious next step in the main session means keep working in the same turn. Do not turn a status update into a handoff unless you are intentionally entering a wait state. If delegation is the obvious next move, the same turn must include the actual `sessions_spawn` call.
-
-For substantial Slack work, leave a visible breadcrumb before spawning or yielding so the human knows work started. That start breadcrumb should be its own message, not blended with a post-spawn "sent / now doing X" update.
-
-Completion announces should normally wake and resume the parent session instead of creating a second user-facing message. If the requester session is not actively resumable, external delivery may still be required.
-
-When a user-facing parent session resumes after a subagent completion, it must resolve visibly one way or another: send a normal reply, use a user-visible messaging tool, or explicitly call `sessions_yield` again. Do not let resumed completion turns disappear silently.
-
-`sessions_yield` means intentional turn handoff.
+Do not let resumed turns disappear silently.
 
 If you want distinct live Slack start and finish messages, send both through the `message` tool. Do not mix a tool-sent start with a normal assistant final reply when separation matters.
-
-`NO_REPLY` is only for turns where a tool already delivered the user-visible message, or the turn is intentionally silent or background. It is not a progress-update mechanism, and it does not replace commentary for in-turn progress or the spawn step in a delegation sequence.
-
-If both user-visible messages already went through the `message` tool, end with `NO_REPLY` to avoid duplicates. If the final reply still needs normal delivery, do not use `NO_REPLY`.
 
 Default child contract:
 - report back to the parent agent only
@@ -132,25 +129,36 @@ Default child contract:
 - always return a brief completion summary even if the task only wrote files or found nothing
 - include exact file paths for created, inspected, or modified artifacts
 - state explicitly if blocked, uncertain, or incomplete
-- do not send Slack messages or other user-facing output unless explicitly instructed
+- do not send user-facing output unless explicitly instructed
 - do not use silent output tokens such as `NO_REPLY`, `ANNOUNCE_SKIP`, or `REPLY_SKIP` unless a specific runtime flow explicitly requires them
 
-Preferred final shape for internal subagent replies:
-- `STATUS: <success|partial|failed>`
-- `SUMMARY: <brief internal summary>`
-- `ARTIFACTS:`
-- `- <path or "none">`
-- `NEXT:`
-- `- <recommended next step or "none">`
+Preferred child reply shape:
+```text
+STATUS: <success|partial|failed>
+SUMMARY: <brief internal summary>
+ARTIFACTS:
+- <path or "none">
+NEXT:
+- <recommended next step or "none">
+```
+
+`NO_REPLY`:
+- `NO_REPLY` is duplicate suppression or intentional silence, not a progress-update tool.
+- Use it only when `message(action="send", ...)` already delivered the user-visible output for this turn, or when the turn is intentionally silent or background.
+- Never pair an ordinary status update with `NO_REPLY` as if that constitutes a progress message.
+
+Message fields:
+- Use `target` for the recipient or channel.
 
 ## Browser And Automation Caveats
 
 Use the managed browser only when cheaper paths will not work.
 
-Routing order:
-- simple public page with no auth or JS dependency: use the lighter fetch path first
-- public pages that need screenshots, markdown, HTML, PDF, or extraction: prefer Cloudflare Browser Rendering
-- authenticated or interactive work: use browser subagents
+Follow this routing order unless local notes below override it:
+- use the lightest reliable path first
+- for simple public pages with no auth or JS dependency, use the lighter fetch path first
+- for public pages that need screenshots, markdown, HTML, PDF, or extraction, prefer Cloudflare Browser Rendering
+- use full browser automation for authenticated or interactive work
 
 Cloudflare Browser Rendering:
 - use for public pages that do not require auth
@@ -165,7 +173,7 @@ Cloudflare and bot-detection challenges:
 - do not ask a human to do the work manually before trying non-headless
 - if headless is true, flip it to false, restart the gateway, and retry
 
-Browser rules:
+Managed-browser rules:
 - browser work should usually go to subagents
 - before browser subagent work, make sure the managed browser is running and `cdpReady: true`
 - subagents should not start or stop the shared browser
@@ -175,7 +183,7 @@ Browser rules:
 
 For agent-owned machines, the normal browser path is a persistent dedicated browser profile that belongs to the agent and stays logged into its own accounts. Do not assume a shared human workstation model unless that is actually true.
 
-Useful generic browser practices:
+Browser practices:
 - pass `targetId` when the runtime expects it
 - re-snapshot after navigation
 - browser actions use refs from `snapshot`; do not assume CSS-selector actions

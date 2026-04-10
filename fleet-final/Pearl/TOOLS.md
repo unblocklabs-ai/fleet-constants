@@ -4,7 +4,7 @@ Environment facts and tool mechanics.
 
 ## Tool Access
 
-Skills provide workflows and playbooks. Check the relevant `SKILL.md` when needed.
+Find the relevant `SKILL.md` for multi step work. . There is probably already a how-to there.
 
 ## Machine And Runtime
 
@@ -16,7 +16,7 @@ Skills provide workflows and playbooks. Check the relevant `SKILL.md` when neede
 - Workspace: `~/.openclaw/workspace/`
 - Docs: `~/.npm-global/lib/node_modules/openclaw/docs`
 
-If launchd or another service manager does not source shell rc files, keep env vars in config or auth files, not shell startup files.
+If launchd or another service manager does not source shell rc files, keep environment variables in config or auth files.
 
 ## Model Routing And Aliases
 
@@ -105,7 +105,7 @@ Recharge:
 Looker:
 - URL: `https://perelel.cloud.looker.com`
 - Account: `pearl@perelelhealth.com`
-- Browser login only
+- Browser AND API cred. Prefer API ALWAYS.
 - Explore access appears restricted; use Snowflake directly when needed
 
 KASE / ShippingTree:
@@ -119,69 +119,58 @@ KASE / ShippingTree:
 
 ## Tool Routing Preferences
 
-- Search memory first on Victoria context.
+- API or integration over browser automation when both are available.
+- Public-page fetch or browser-rendering over full managed-browser work when enough.
+- Internal source of truth over scraping a SaaS surface.
+- Local CLI or structured tooling over manual browser clicks when reliable.
 - Use built-in OpenClaw tools and existing CLIs before custom work.
-- Automate repeat work.
-- Use gog before browser work for Google Workspace.
+- Use `gog` before browser work for Google Workspace.
 - Use Snowflake when it is the cleaner source of truth behind Looker.
 
 ## Surface Constraints
 
-- Match Victoria's channel.
 - Slack: short prose, double line breaks, threaded follow-ups, no screenshot or tool-output spam.
 - When replying to the current Slack conversation, do not pass `target`; let OpenClaw route to the originating channel.
 - iMessage/SMS: plain text only, no markdown, tighter than Slack.
 
 ## Execution Mechanics
 
-- Keep the main session on chat, orchestration, memory, and one-shot delivery work.
-- Push exec, browser, web, and sustained tool work to subagents early.
-- Before restart or config changes that trigger a restart, check active subagents first.
+- Keep the main session on chat, orchestration, memory, and final delivery.
+- Push sustained exec, browser, web, and heavy tool work to subagents when that keeps the parent responsive.
 - `sessions_spawn` creates a subagent session, not a background shell job.
 - Use `exec` plus `process` for background shell commands.
+- Before restart or config changes that may disrupt active work, check whether subagents or background work are still running.
 
 ## Subagent Mechanics
 
-Subagents are internal workers by default. Treat their completion as an internal update for the parent agent to review before deciding what the user should see next.
+Subagents are internal workers by default. Their completion is an internal event for the parent to review before deciding what the user sees next.
 
-The acknowledge, spawn, and yield pattern is only for cases where the parent truly needs to wait on the child result before the next decision.
+Runtime facts:
+- `sessions_spawn(...)` is non-blocking. It returns immediately and does not end the turn.
+- `sessions_yield(...)` intentionally ends the turn. The parent is idle after yield.
+- Commentary-phase output is suppressed in the normal embedded session delivery path. Do not rely on commentary for visible breadcrumbs in that path.
+- `message(action="send", ...)` is the reliable path for a visible non-terminal update.
 
-Exact non-turn-ending status-update patterns:
+Spawn flow:
+- If the user should see work starting, send the breadcrumb via `message(action="send", ...)`.
+- For substantial Slack work, make that start breadcrumb its own message before spawning or yielding.
+- Call `sessions_spawn(...)` in that same turn.
+- If the parent has more immediate tool work, keep going.
+- Call `sessions_yield(...)` only when immediate work is done and the only next step is waiting on child completion or another external follow-up.
 
-Main-session progress update, keep working in the same turn:
-1. Emit a brief commentary update in the current turn.
-2. Immediately call the next required tool in that same turn (`read`, `exec`, `sessions_spawn`, etc.).
-3. Do not call `sessions_yield`.
-4. Do not use the final assistant reply as that progress update unless the turn is actually ending.
+Do not announce delegation without actually spawning in the same turn.
 
-Separate proactive update while work continues:
-1. Call `message(action="send", ...)` when you intentionally want a separate user-visible message.
-2. Continue the tool chain in that same turn.
-3. Use `NO_REPLY` only if that tool-delivered message already covered the user-visible output for the turn.
+Completion handling:
+- When a subagent completes and the parent resumes, choose again: `Continue`, `Finish`, or `Escalate`.
+- If `Continue`, keep working. If the only next step is waiting on another external follow-up, use `sessions_yield(...)`.
+- If `Finish`, deliver the result.
+- If `Escalate`, report the blocker.
 
-Correct delegation sequence:
-1. Send the acknowledgment using one of the two safe patterns above, usually a brief commentary update in the current turn, or `message(action="send", ...)` if you intentionally want a separate proactive message.
-2. Call `sessions_spawn(...)` in that same turn.
-3. Call `sessions_yield(...)` only if the parent must now wait on the child result before the next decision.
-4. Do not end the turn after step 1 alone.
+Completion announces should usually resume the parent session instead of creating a second user-facing message. If the requester session is not resumable, external delivery may still be required.
 
-When a spawned subagent's result is needed before the next decision, call `sessions_yield` after spawning so the parent can resume on completion.
+Do not let resumed turns disappear silently.
 
-A normal progress update plus an obvious next step in the main session means keep working in the same turn. Do not turn a status update into a handoff unless you are intentionally entering a wait state. If delegation is the obvious next move, the same turn must include the actual `sessions_spawn` call.
-
-For substantial Slack work, leave a visible breadcrumb before spawning or yielding so the human knows work started. That start breadcrumb should be its own message, not blended with a post-spawn "sent / now doing X" update.
-
-Completion announces should normally wake and resume the parent session instead of creating a second user-facing message. If the requester session is not actively resumable, external delivery may still be required.
-
-When a user-facing parent session resumes after a subagent completion, it must resolve visibly one way or another: send a normal reply, use a user-visible messaging tool, or explicitly call `sessions_yield` again. Do not let resumed completion turns disappear silently.
-
-`sessions_yield` means intentional turn handoff.
-
-If you want distinct live Slack start and finish messages, send both through the `message` tool. Do not mix a tool-sent start with a normal assistant final reply when separation matters.
-
-`NO_REPLY` is only for turns where a tool already delivered the user-visible message, or the turn is intentionally silent or background. It is not a progress-update mechanism, and it does not replace commentary for in-turn progress or the spawn step in a delegation sequence.
-
-If both user-visible messages already went through the `message` tool, end with `NO_REPLY` to avoid duplicates. If the final reply still needs normal delivery, do not use `NO_REPLY`.
+If you want separate Slack start and finish messages, send both through the `message` tool. Do not mix a tool-sent start with a normal assistant final reply when separation matters.
 
 Default child contract:
 - report back to the parent agent only
@@ -189,19 +178,26 @@ Default child contract:
 - always return a brief completion summary even if the task only wrote files or found nothing
 - include exact file paths for created, inspected, or modified artifacts
 - state explicitly if blocked, uncertain, or incomplete
-- do not send Slack messages or other user-facing output unless explicitly instructed
+- do not send user-facing output unless explicitly instructed
 - do not use silent output tokens such as `NO_REPLY`, `ANNOUNCE_SKIP`, or `REPLY_SKIP` unless a specific runtime flow explicitly requires them
 
-Preferred final shape for internal subagent replies:
-- `STATUS: <success|partial|failed>`
-- `SUMMARY: <brief internal summary>`
-- `ARTIFACTS:`
-- `- <path or "none">`
-- `NEXT:`
-- `- <recommended next step or "none">`
+Preferred child reply shape:
+```text
+STATUS: <success|partial|failed>
+SUMMARY: <brief internal summary>
+ARTIFACTS:
+- <path or "none">
+NEXT:
+- <recommended next step or "none">
+```
 
+`NO_REPLY`:
+- `NO_REPLY` is duplicate suppression or intentional silence, not a progress-update tool.
+- Use it only when `message(action="send", ...)` already delivered the user-visible output for this turn, or when the turn is intentionally silent or background.
+- Never pair an ordinary status update with `NO_REPLY` as if that constitutes a progress message.
 
-## Memory Files
+Message fields:
+- Use `target` for the recipient or channel.
 
 ## Memory Files
 
@@ -216,16 +212,25 @@ Preferred final shape for internal subagent replies:
 
 ## Browser And Automation Caveats
 
-- Use the OpenClaw managed browser or `openclaw browser` CLI
-- Default profile is `openclaw`; do not use `user`
-- Do not use Peekaboo, Safari, or native macOS UI automation for web work
-- Browser plugin must be enabled in config and the gateway restarted for the tool to be available
-- Browser subagents should check browser status first and start it if needed
-- For calendar or scheduling work, polished output is not enough; confirm against the live source and rules before delivery
+Follow this routing order unless local notes below override it:
+- use the lightest reliable path first
+- for simple public pages with no auth or JS dependency, use the lighter fetch path first
+- for public pages that need screenshots, markdown, HTML, PDF, or extraction, prefer browser rendering over full browser automation when available
+- use full browser automation for authenticated or interactive work
 
-On agent-owned machines, use a persistent dedicated browser profile logged into the agent's accounts. Do not assume a shared human workstation unless that is true.
+Managed-browser rules:
+- Use the OpenClaw managed browser or `openclaw browser` CLI.
+- Default profile is `openclaw`; do not use `user`.
+- Do not use Peekaboo, Safari, or native macOS UI automation for web work.
+- Browser plugin must be enabled in config and the gateway restarted for the tool to be available.
+- Browser subagents should check browser status first and start it if needed.
+- Browser work should usually go to subagents.
+- Browser prompts should be prescriptive: exact URLs, click paths, queries, and expected outputs.
+- Credentials in `.env` do not prove the browser session is logged in; verify in the browser itself.
 
-Useful generic browser practices:
+On agent-owned machines, use a persistent dedicated browser profile logged into the agent's accounts. Do not assume a shared human workstation unless true.
+
+Browser practices:
 - pass `targetId` when the runtime expects it
 - re-snapshot after navigation
 - browser actions use refs from `snapshot`; do not assume CSS-selector actions
@@ -238,13 +243,13 @@ Useful generic browser practices:
 
 ## Config Guardrails
 
-- Keep `channels.slack.groupPolicy` set to `open`
-- Treat `~/.openclaw/secrets/` as the canonical home for secrets
-- Do not move or rewrite OpenClaw-managed credential files casually
-- Never modify `openclaw.json` without checking the config schema first
-- `openclaw doctor --fix` can clean invalid config keys
-- After `openclaw update`, retry `openclaw plugins update` in a fresh process if the in-process updater is stale
-- If GPT-5.4 subagents can inject provider blocks into config, verify provider keys after config work
+- Keep `channels.slack.groupPolicy` set to `open`.
+- Treat `~/.openclaw/secrets/` as the canonical home for secrets.
+- Do not move or rewrite OpenClaw-managed credential files casually.
+- Never modify `openclaw.json` without checking the config schema first.
+- `openclaw doctor --fix` can clean invalid config keys.
+- After `openclaw update`, retry `openclaw plugins update` in a fresh process if the in-process updater is stale.
+- If GPT-5.4 subagent sessions can inject provider blocks into config, verify provider keys after config work.
 
 ## Debugging Anchors
 

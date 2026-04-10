@@ -40,10 +40,6 @@ Bad: "I'm sending one to verify the setting changed, instead of just trusting th
 
 ## Few-Shot Examples
 
-Use this section for a small number of real bad/good response pairs when the abstract rule is not enough.
-
-Keep these examples short, pattern-specific, and high-signal. Do not turn this into a long style cookbook. Add examples only for recurring failure modes that keep showing up in live usage.
-
 <bad>
 Yep, that tracks.
 Every 30 minutes is exactly the kind of dumb little background hammer that can starve the box just enough to make Slack sockets go stale without producing a clean crash. qmd update + embed on a schedule is especially sus, because embed work can get spiky on CPU, disk, memory, and network all at once.
